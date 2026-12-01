@@ -1,6 +1,6 @@
 <div align="center">
 
-# Ai Limit Widget
+# AI Limit Widget
 
 **Your Claude and Codex limits, quietly on your desktop.**
 
@@ -8,7 +8,7 @@
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-PySide6-41CD52)
 
-<img src="docs/preview.png" width="470" alt="Ai Limit Widget preview" />
+<img src="docs/preview.png" width="470" alt="AI Limit Widget preview" />
 
 *Illustrative quota values, not live account data.*
 
@@ -36,8 +36,8 @@ Reads your existing Claude Code and Codex login locally. Sign in through those a
 Windows 10/11 and Python 3.11+ (tested with Python 3.14). In PowerShell:
 
 ```powershell
-git clone https://github.com/guraygur0/ai-limit-widget.git
-cd ai-limit-widget
+git clone https://github.com/guraygur0/guray-widgets.git
+cd guray-widgets\ai-limit
 ```
 
 Then install and enable automatic startup:
@@ -77,6 +77,6 @@ Automated tests do not prove a real Windows reboot, a full focus session or all 
 
 ## The matching set
 
-[AI limits](https://github.com/guraygur0/ai-limit-widget) · [Focus timer](https://github.com/guraygur0/focus-timer-widget) · [Mini player](https://github.com/guraygur0/mini-player-widget)
+[AI limits](../ai-limit/) · [Focus timer](../focus-timer/) · [Mini player](../mini-player/) · [All widgets](../README.md)
 
 Found a problem? Open an issue with your Windows version, display scaling and steps to reproduce. Remove account identifiers and personal content before attaching logs.

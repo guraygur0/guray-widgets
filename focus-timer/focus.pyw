@@ -16,8 +16,14 @@ from focus_engine import FocusTimer, RANGES, period, streak
 
 ROOT = Path(__file__).resolve().parent
 UI_STATE = ROOT/'state'/'ui.json'
-USAGE_WINDOW = ROOT.parent/'usage-widget'/'state'/'window.json'
-# Same palette and canvas as usage-widget/widget.pyw so every card reads as one set.
+def sibling(*names):
+    """First existing sibling widget folder (monorepo name first, old standalone name second)."""
+    for name in names:
+        if (ROOT.parent/name).is_dir():
+            return ROOT.parent/name
+    return ROOT.parent/names[0]
+USAGE_WINDOW = sibling('ai-limit','usage-widget')/'state'/'window.json'
+# Same palette and canvas as ai-limit/widget.pyw so every card reads as one set.
 BLUE = QColor('#009cff')
 TEXT = QColor('#f5f5f5')
 MUTED = QColor('#999999')

@@ -18,8 +18,14 @@ from shuffle import pick_next
 
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT/'state'/'player.json'
-USAGE_WINDOW = ROOT.parent/'usage-widget'/'state'/'window.json'   # read only: match the set's size
-FOCUS_STATE = ROOT.parent/'focus-widget'/'state'/'focus.json'     # read only: pause on breaks
+def sibling(*names):
+    """First existing sibling widget folder (monorepo name first, old standalone name second)."""
+    for name in names:
+        if (ROOT.parent/name).is_dir():
+            return ROOT.parent/name
+    return ROOT.parent/names[0]
+USAGE_WINDOW = sibling('ai-limit','usage-widget')/'state'/'window.json'   # read only: match the set's size
+FOCUS_STATE = sibling('focus-timer','focus-widget')/'state'/'focus.json'  # read only: pause on breaks
 MODES = ('off', 'shuffle', 'one')   # the mode button cycles through these
 QUEUE = 50                          # songs per shuffled queue (YouTube's temporary lists take 50)
 DEFAULT_PLAYLISTS = [{'name': 'Your liked songs', 'id': 'LM'}]

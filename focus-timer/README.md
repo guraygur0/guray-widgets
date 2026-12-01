@@ -36,8 +36,8 @@ Configurable focus, short and long breaks; persistent daily totals and history. 
 Windows 10/11 and Python 3.11+ (tested with Python 3.14). In PowerShell:
 
 ```powershell
-git clone https://github.com/guraygur0/focus-timer-widget.git
-cd focus-timer-widget
+git clone https://github.com/guraygur0/guray-widgets.git
+cd guray-widgets\focus-timer
 ```
 
 Then install and enable automatic startup:
@@ -77,6 +77,6 @@ Automated tests do not prove a real Windows reboot, a full focus session or all 
 
 ## The matching set
 
-[AI limits](https://github.com/guraygur0/ai-limit-widget) · [Focus timer](https://github.com/guraygur0/focus-timer-widget) · [Mini player](https://github.com/guraygur0/mini-player-widget)
+[AI limits](../ai-limit/) · [Focus timer](../focus-timer/) · [Mini player](../mini-player/) · [All widgets](../README.md)
 
 Found a problem? Open an issue with your Windows version, display scaling and steps to reproduce. Remove account identifiers and personal content before attaching logs.

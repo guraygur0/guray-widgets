@@ -1,4 +1,4 @@
-"""Drawing language shared with focus-widget/focus.pyw and the AI limit card (554-unit canvas)."""
+"""Drawing language shared with focus-timer/focus.pyw and the AI limit card (554-unit canvas)."""
 import random
 from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import (QColor, QPainter, QPainterPath, QLinearGradient, QFont, QPen, QImage,

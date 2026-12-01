@@ -1,4 +1,4 @@
-"""Copied from focus-widget/desktop_layer.py (same behaviour, kept in step by hand).
+"""Copied from focus-timer/desktop_layer.py (same behaviour, kept in step by hand).
 Keep our top-level, DPI-aware widget immediately above Explorer's desktop.
 
 No cross-process parenting, shell injection, keyboard hooks or wallpaper changes.
