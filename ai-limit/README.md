@@ -22,6 +22,7 @@ Dark rounded cards, crisp vector rendering, a consistent blue accent and a quiet
 |---|---|
 | At a glance | Session and weekly remaining quota, with reset countdowns. |
 | Honest freshness | Successful timestamps, explicit stale data and provider backoff. |
+| Follows your account | Switch accounts in the Claude desktop app and the Claude card follows within seconds. |
 | Independent providers | A slow request never blocks the other provider. |
 | Local authentication | Reads existing CLI login; credentials are not shipped or stored in the repository. |
 
@@ -30,6 +31,12 @@ Dark rounded cards, crisp vector rendering, a consistent blue accent and a quiet
 Windows desktop card built with PySide6. High-DPI vector rendering, draggable and lockable position, saved settings, and console-free logon startup.
 
 Reads your existing Claude Code and Codex login locally. Sign in through those applications first. Expired login requires signing in again. Provider Retry-After is respected; old values are explicitly marked stale. This uses provider usage endpoints whose availability can change.
+
+### More than one Claude account
+
+The Claude card shows the account that is active in the Claude desktop app (Microsoft Store/MSIX build), or your terminal login if the app is not found. Live numbers need a terminal login for that account: right-click the widget and choose **Sign in to this Claude account for live data**. Claude's own login opens in a terminal; the widget never sees your password or code. Each account is kept in its own `~/.claude-<id>` folder, so your default login is not changed.
+
+Without that login the widget falls back to the usage samples the desktop app records. These can be hours old, so they are dimmed and marked stale. A percentage whose quota window has ended is shown as *Unknown*. The widget never renews tokens itself; when a login expires, sign in again from the same menu.
 
 ## Install
 
@@ -72,7 +79,7 @@ Automated tests do not prove a real Windows reboot, a full focus session or all 
 - Desktop layer selection accounts for visible wallpaper WorkerW windows.
 - A 20-second logon delay lets the Windows desktop initialize.
 - Failed process exits retry through Task Scheduler; bounded local crash logs help diagnosis.
-- 54 automated tests passed in this release. These are not a substitute for testing every Windows, account and wallpaper configuration.
+- 78 automated tests passed in this release. These are not a substitute for testing every Windows, account and wallpaper configuration.
 - No analytics or telemetry service is added. Third-party requests are needed only for the widget's documented provider or playback features.
 
 ## The matching set

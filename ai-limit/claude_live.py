@@ -90,6 +90,9 @@ def latest(now=None):
 
 
 def main():
+    folder=os.environ.get('CLAUDE_CONFIG_DIR')
+    if folder and Path(folder).resolve()!=CREDS.parent.resolve():
+        return  # Another account's terminal; its quota must not be filed under the default login.
     try:
         payload=json.loads(sys.stdin.read(262144))
         item=capture(payload)

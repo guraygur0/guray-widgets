@@ -5,6 +5,8 @@ import copy
 import json
 import math
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import threading
@@ -12,12 +14,25 @@ import time
 from PySide6.QtCore import Qt, QTimer, Signal, QObject, QRectF, QPointF, QPoint
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QLinearGradient, QFont, QFontDatabase, QPen, QImage, QCursor
 from PySide6.QtWidgets import QApplication, QWidget, QMenu, QToolTip
+from PySide6.QtNetwork import QNetworkInformation
 import usage
 
 SETTINGS = usage.STATE / 'window.json'
 BLUE = QColor('#009cff')
 TEXT = QColor('#f5f5f5')
 MUTED = QColor('#999999')
+DIMMED = QColor('#4f6f86')
+
+
+def ago(seconds):
+    seconds=max(0,int(seconds))
+    if seconds<60:
+        return f'{seconds}s ago'
+    minutes=seconds//60
+    if minutes<60:
+        return f'{minutes}m ago'
+    hours,minutes=divmod(minutes,60)
+    return f'{hours}h {minutes}m ago' if hours<24 else f'{hours//24}d {hours%24}h ago'
 
 
 def countdown(reset):
@@ -67,6 +82,10 @@ class Widget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.data=usage.merge_live(usage.cached())
+        self.recovery_pending=set()
+        self.credentials=usage.credential_versions()
+        self.network=None
+        self.was_online=None
         self.busy=False
         self.manual_active=False
         self.requested_providers=[]
@@ -93,6 +112,10 @@ class Widget(QWidget):
             self.desktop_timer=QTimer(self)
             self.desktop_timer.timeout.connect(self.desktop_layer.maintain)
             self.desktop_timer.start(250)
+            if QNetworkInformation.loadDefaultBackend():
+                self.network=QNetworkInformation.instance()
+                self.was_online=self.network.reachability()==QNetworkInformation.Reachability.Online
+                self.network.reachabilityChanged.connect(self.connectivity_changed)
             self.timer.start(1000)
             QTimer.singleShot(0,self.refresh)
 
@@ -182,22 +205,24 @@ class Widget(QWidget):
         if self.busy and provider in self.requested_providers:
             status='Refreshing…'
         elif data.get('stale') or not data.get('ok'):
-            status=f'Stale · {max(0,int((time.time()-stamp)/60))}m ago' if stamp else 'No data'
+            status='Stale · '+ago(time.time()-stamp) if stamp else 'No data'
         else:
-            age=max(0,int(time.time()-stamp)) if stamp else 0
-            status=(f'{age}s ago' if age<60 else f'{age//60}m ago') if stamp else ''
+            status=ago(time.time()-stamp) if stamp else ''
             if data.get('source')=='claude-code': status='Local · '+status
+            if data.get('source')=='claude-app': status='App · '+status
         self.text(p,525,y+5,status,13,MUTED,right=True)
         y+=44
         for row in self.visible_limits(data):
-            left=max(0,min(100,100-row['used']))
+            known=usage.row_known(row,data)
+            stale=data.get('stale') or not data.get('ok')
+            left=max(0,min(100,100-row['used'])) if known else 0
             self.text(p,29,y,row['label'],19 if len(row['label'])<27 else 16)
-            self.text(p,525,y,f'{left:.0f}% left',20,bold=True,right=True)
+            self.text(p,525,y,f'{left:.0f}% left' if known else 'Unknown',20,MUTED if stale or not known else TEXT,bold=True,right=True)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor('#4b4b4d'))
             p.drawRoundedRect(QRectF(29,y+27,496,14),7,7)
             if left>0:
-                p.setBrush(BLUE)
+                p.setBrush(DIMMED if stale else BLUE)
                 width=496*left/100
                 p.drawRoundedRect(QRectF(29,y+27,width,14),min(7,width/2),min(7,width/2))
             reset=countdown(row.get('reset'))
@@ -213,11 +238,13 @@ class Widget(QWidget):
     @staticmethod
     def failure_text(data,now=None):
         now=time.time() if now is None else now
+        if data.get('source')=='claude-app' and data.get('ok'):
+            return 'Old app sample · Right-click to sign in for live data'
         code=data.get('http_status')
         reason={429:'Rate limited',401:'Sign in again',403:'Access unavailable'}.get(code)
         if reason is None:
             reason={'Connection unavailable':'Connection unavailable','Request timed out':'Request timed out',
-                    'Usage unavailable':'Usage unavailable','Sign in again':'Sign in again'}.get(data.get('error'),'Waiting for data')
+                    'Usage unavailable':'Usage unavailable','No data for this account yet':'No data for this account yet','Sign in again':'Sign in again'}.get(data.get('error'),'Waiting for data')
         retry=max(data.get('retry_at',0),data.get('cooldown_until',0),data.get('server_until',0))
         wait=max(0,math.ceil(retry-now))
         return f'{reason} · Retry in {wait//60}:{wait%60:02d}' if wait else reason
@@ -228,9 +255,9 @@ class Widget(QWidget):
         for key,name in (('codex','Codex'),('claude','Claude')):
             item=self.data.get(key,{})
             stamp=item.get('updated')
-            age=f'{max(0,int(now-stamp))//60}m ago' if stamp else 'not yet received'
+            age=ago(now-stamp) if stamp else 'not yet received'
             wait=max(0,math.ceil(usage._next_attempt.get(key,now)-now))
-            source='Claude Code local data' if item.get('source')=='claude-code' else 'server response'
+            source={'claude-code':'Claude Code local data','claude-app':'Claude app sample'}.get(item.get('source'),'server response')
             lines.append(f'{name}: last successful update {age}; source: {source}; refresh interval: {usage.poll_interval(key)//60}m.')
             if not item.get('ok'):
                 lines.append(self.failure_text(item))
@@ -292,10 +319,28 @@ class Widget(QWidget):
         self.offset=None
         self.save()
 
+    def sign_in(self):
+        """Open Claude's own login in a terminal; the widget never sees the password or code."""
+        command=shutil.which('claude')
+        org=usage.accounts.active_org()
+        # A relative match means the current folder, not an installed CLI: never run that.
+        if not command or not os.path.isabs(command) or not org:
+            QToolTip.showText(QCursor.pos(),'Claude Code CLI not found.',self)
+            return
+        folder=usage.accounts.login_folder(org)
+        environment={k:v for k,v in os.environ.items() if not k.upper().startswith(('CLAUDE','ANTHROPIC'))}
+        if folder!=usage.accounts.HOME/'.claude':
+            folder.mkdir(exist_ok=True)
+            environment['CLAUDE_CONFIG_DIR']=str(folder)
+        subprocess.Popen([os.path.join(os.environ.get('SystemRoot','C:\\Windows'),'System32','cmd.exe'),'/k',command,'auth','login','--claudeai'],env=environment,
+                         creationflags=subprocess.CREATE_NEW_CONSOLE)
+
     def contextMenuEvent(self,event):
         menu=QMenu(self)
         menu.setStyleSheet('QMenu { background:#252525; color:#f5f5f5; padding:6px; } QMenu::item { padding:7px 20px; } QMenu::item:selected { background:#007acc; }')
         menu.addAction('Refresh now',lambda:self.refresh(manual=True))
+        if not usage.accounts.live_login(usage.accounts.active_org()):
+            menu.addAction('Sign in to this Claude account for live data…',self.sign_in)
         lock=menu.addAction('Lock position',self.toggle_position_lock)
         lock.setCheckable(True)
         lock.setChecked(self.options.get('position_locked',False))
@@ -348,7 +393,15 @@ class Widget(QWidget):
             self.bridge.ready.emit(data)
         threading.Thread(target=worker,daemon=True).start()
 
+    def drop_other_account(self,data):
+        # A request started before an account switch must not repaint the old account.
+        org=usage.accounts.active_org()
+        if usage.other_account(data.get('claude',{}),org):
+            data=dict(data,claude=usage.switch_account(org))
+        return data
+
     def receive_partial(self,data):
+        data=self.drop_other_account(data)
         self.data.update(data)
         self.data=usage.merge_live(self.data)
         for key in data:
@@ -359,6 +412,7 @@ class Widget(QWidget):
 
     def receive(self,data):
         self.busy=False
+        data=self.drop_other_account(data)
         self.data=usage.merge_live(data)
         self.resize_card()
         if self.manual_active:
@@ -374,8 +428,27 @@ class Widget(QWidget):
         self.manual_active=False
         self.write_runtime()
 
+    def connectivity_changed(self, state):
+        online=state==QNetworkInformation.Reachability.Online
+        if online and self.was_online is not True:
+            self.recovery_pending.update(usage.INTERVALS)
+        self.was_online=online
+
     def tick(self):
+        credentials=usage.credential_versions()
+        changed=[key for key in credentials if credentials[key]!=self.credentials.get(key)]
+        if changed:
+            org=credentials['claude'][0]
+            if org!=self.credentials['claude'][0]:
+                self.data=dict(self.data,claude=usage.switch_account(org))
+                self.resize_card()
+                self.update()
+            self.recovery_pending.update(changed)
+            self.credentials=credentials
         usage.reconcile_clock()
+        if self.recovery_pending and not self.busy:
+            usage.recover_connectivity(self.recovery_pending)
+            self.recovery_pending.clear()
         merged=usage.merge_live(self.data)
         if merged is not self.data:
             self.data=merged
@@ -385,7 +458,7 @@ class Widget(QWidget):
         changed=False
         for key,item in self.data.items():
             age=time.time()-(item.get('updated') or 0)
-            stale=not item.get('ok') or age>90 or age < -30
+            stale=not item.get('ok') or age>usage.fresh_for(key,item) or age < -30
             if item.get('stale',False)!=stale:
                 item['stale']=stale
                 changed=True
@@ -453,6 +526,7 @@ def main():
     widget.show()
     # Local runtime diagnostics contain no credentials or desktop pixels.
     usage.STATE.mkdir(exist_ok=True)
+    usage.remove_leftovers()
     widget.desktop_layer.maintain()
     widget.write_runtime()
     app.exec()

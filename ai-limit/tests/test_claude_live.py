@@ -7,6 +7,8 @@ import usage
 
 class LiveTests(unittest.TestCase):
  def setUp(self):
+  for name in ('active_org','credential_org'):  # never the machine's real login
+   p=patch.object(usage.accounts,name,return_value='A');p.start();self.addCleanup(p.stop)
   self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
   for key,val in [('EVENTS',Path(self.temp.name)/'events'),('CREDS',Path(self.temp.name)/'absent')]:
    p=patch.object(live,key,val);p.start();self.addCleanup(p.stop)

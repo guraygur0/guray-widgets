@@ -15,6 +15,7 @@ from pathlib import Path
 import time
 import urllib.error
 import urllib.request
+import accounts
 
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT / 'state'
@@ -63,6 +64,35 @@ def atomic_json(path, data):
                 pass
 
 
+WINDOWS = {'Session': 5*3600, 'Weekly': 7*86400}
+
+
+def fresh_for(provider, item):
+    """Seconds a successful reading stays current: one refresh interval plus slack."""
+    if item.get('source')=='claude-app':
+        return accounts.HISTORY_FRESH
+    return max(90,poll_interval(provider)+30)
+
+
+def row_known(row, item, now=None):
+    """False once the quota window this percentage belongs to has certainly ended."""
+    now=time.time() if now is None else now
+    if row.get('reset') is not None:
+        return row['reset']>now
+    return now-(item.get('updated') or 0)<WINDOWS.get(row.get('label'),math.inf)
+
+
+def remove_leftovers(now=None):
+    """Temporary files of a write that was killed; a live write lasts milliseconds."""
+    now=time.time() if now is None else now
+    for path in STATE.glob('*.json.*.tmp'):
+        try:
+            if now-path.stat().st_mtime>86400:
+                path.unlink()
+        except OSError:
+            pass
+
+
 def diagnostic(provider, item):
     # Only allowlisted status metadata; never log responses, credentials or exceptions.
     try:
@@ -73,6 +103,7 @@ def diagnostic(provider, item):
             logger.setLevel(logging.INFO)
             logger.propagate=False
         logger.info(json.dumps({'time':time.time(),'provider':provider,'ok':item.get('ok'),
+                               'source':item.get('source'),'account':str(item.get('org') or '')[:8] or None,'reason':item.get('reason'),
                                'http_status':item.get('http_status'),'duration':item.get('duration'),
                                'poll_interval':item.get('poll_interval'),'next_attempt':item.get('next_attempt'),'failures':item.get('failures',0)}))
     except OSError:
@@ -83,8 +114,73 @@ def poll_interval(provider):
     return _poll_intervals.get(provider, INTERVALS[provider])
 
 
+def account_store():
+    return STATE/'claude-accounts.json'
+
+
+def remember_account(item):
+    org=item.get('org')
+    if org:
+        saved=dict(accounts.read(account_store()))
+        saved[org]=item
+        atomic_json(account_store(),saved)
+
+
+def switch_account(org):
+    """Forget the previous account's schedule; return only this account's last known item."""
+    saved=accounts.read(account_store()).get(org)
+    item=dict(saved,stale=True) if isinstance(saved,dict) else {'ok':False,'org':org}
+    try:
+        item['limits']=[limit(r['label'],r['used'],r.get('reset')) for r in item.get('limits') or []]
+        item['updated']=max(0,min(time.time(),number(item.get('updated'))))
+    except (KeyError,ValueError,TypeError,AttributeError,OverflowError):
+        item={'ok':False,'org':org}
+    for state in (_next_attempt,_last_attempt,_live_updated,_failures):
+        state.pop('claude',None)
+    for field,state in (('server_until',_server_until),('cooldown_until',_cooldown_until)):
+        state['claude']=max(0,number(item.get(field)))
+    return item
+
+
+def other_account(item, org):
+    return bool(org and item.get('org') and item['org']!=org)
+
+
+def from_app(org, now=None):
+    """Quota sampled by the desktop app. It stores no reset times, so reuse known future ones."""
+    now=time.time() if now is None else now
+    sample=accounts.app_sample(org,now) if org else None
+    if sample is None:
+        return None
+    saved=accounts.read(account_store()).get(org)
+    resets={r['label']:r.get('reset') for r in (saved or {}).get('limits') or []}
+    rows=[limit(label,used,resets.get(label) if (resets.get(label) or 0)>now else None)
+          for label,used in (('Session',sample[1]),('Weekly',sample[2]))]
+    return {'ok':True,'limits':rows,'updated':sample[0],'source':'claude-app',
+            'stale':now-sample[0]>accounts.HISTORY_FRESH}
+
+
+def fetch_claude():
+    org=accounts.active_org()
+    path=accounts.credentials_for(org)
+    item=_fetch('claude',path) if path else {'ok':False,'error':'No data for this account yet','retry':60}
+    if not item['ok'] and (path is None or item.get('http_status')==401):
+        sample=from_app(org)
+        saved=accounts.read(account_store()).get(org) or {}
+        # The app samples rarely, so the same sample is normally seen many times.
+        if sample and sample['updated']>=(saved.get('updated') or 0):
+            item=sample
+        elif path is None and saved.get('limits'):
+            item['error']='Waiting for a newer app sample'
+    item['org']=org
+    return item
+
+
 def merge_live(data, now=None):
     from claude_live import latest
+    org=accounts.active_org()
+    if accounts.credential_org(CLAUDE_CREDS) not in (org,None):
+        return data  # Terminal events belong to the CLI's account, not the active one.
     now=time.time() if now is None else now
     event=latest(now)
     if event:
@@ -155,6 +251,21 @@ def due(provider, manual=False, now=None):
     return now >= _next_attempt.get(provider, 0)
 
 
+def recover_connectivity(providers=None, now=None):
+    """Retry after reconnect/login changes, preserving all rate-limit deadlines."""
+    now=time.time() if now is None else now
+    for key in (INTERVALS if providers is None else providers):
+        _next_attempt[key]=max(now, _last_attempt.get(key, 0)+10,
+                               _server_until.get(key, 0), _cooldown_until.get(key, 0))
+
+
+def credential_versions():
+    versions={}
+    versions['claude']=accounts.version()
+    versions['codex']=accounts.stamp(CODEX_AUTH)
+    return versions
+
+
 def retry_seconds(value):
     try:
         parsed=float(value)
@@ -215,8 +326,8 @@ def parse_codex(data):
     return result
 
 
-def _fetch(provider):
-    path = CLAUDE_CREDS if provider == 'claude' else CODEX_AUTH
+def _fetch(provider, path=None):
+    path = path or (CLAUDE_CREDS if provider == 'claude' else CODEX_AUTH)
     try:
         auth = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -229,6 +340,9 @@ def _fetch(provider):
             return {'ok':False,'error':'Sign in to Claude Code','retry':300}
         expires = number(oauth.get('expiresAt'))
         if expires and expires <= time.time()*1000:
+            # A refresh token means the login still exists; only the Claude CLI may renew it.
+            if oauth.get('refreshToken'):
+                return {'ok':False,'error':'Waiting for Claude CLI refresh','retry':300,'http_status':401}
             return {'ok':False,'error':'Claude Code login expired','retry':300,'http_status':401}
         token = oauth.get('accessToken')
         url = 'https://api.anthropic.com/api/oauth/usage'
@@ -263,7 +377,9 @@ def _fetch(provider):
         error.close()
         return {'ok': False, 'error': message, 'retry': retry, 'server_retry':server_retry,'http_status': status}
     except Exception as error:
-        return {'ok': False, 'error': 'Connection unavailable', 'retry': 60}
+        reason=getattr(error,'reason',None)
+        reason=reason if isinstance(reason,Exception) else error
+        return {'ok': False, 'error': 'Connection unavailable', 'retry': 60, 'reason': type(reason).__name__}
 
 
 def fetch(provider):
@@ -318,7 +434,7 @@ def cached():
         item['poll_interval']=poll_interval(provider)
         item['updated']=max(0,min(now,number(item.get('updated'))))
         item['ok']=item.get('ok') is True and bool(item['limits']) and item['updated']>0
-        item['stale']=not item['ok'] or now-item['updated']>poll_interval(provider)+30
+        item['stale']=not item['ok'] or now-item['updated']>fresh_for(provider,item)
         for field in ('attempted','retry_at','next_attempt','cooldown_until','server_until'):
             item[field]=max(0,number(item.get(field)))
         _failures[provider]=int(max(0,min(10,number(item.get('failures')))))
@@ -328,6 +444,9 @@ def cached():
         _next_attempt[provider]=max(item['next_attempt'],item['retry_at'],item['cooldown_until'],
                                     item['server_until'],item['updated']+poll_interval(provider))
         data[provider]=item
+    org=accounts.active_org()
+    if other_account(data.get('claude',{}),org):
+        data['claude']=switch_account(org)
     return data
 
 
@@ -365,6 +484,8 @@ def collect(previous=None, manual=False, on_result=None):
                     _server_until[key]=current['server_until']
                 _failures[key] = _failures.get(key, 0) + 1
                 delay = max(current.get('retry', 60), min(300, 60 * 2 ** min(_failures[key]-1, 4)))
+                if current.get('error') in ('Connection unavailable','Request timed out'):
+                    delay = min(delay,120)  # Offline attempts never reach the provider.
                 if current.get('http_status') == 429:
                     _poll_intervals[key]=300
                     delay = max(current.get('retry',600), min(3600,600 * 2 ** min(_failures[key]-1,3)))
@@ -373,12 +494,14 @@ def collect(previous=None, manual=False, on_result=None):
                 _next_attempt[key] = finished + delay
                 current['retry_at'] = max(finished+delay,_server_until.get(key,0))
                 old = previous.get(key, {})
-                if old.get('limits'):
+                if old.get('limits') and not other_account(old,current.get('org')):
                     current.update(limits=old['limits'], updated=old.get('updated'), stale=True)
             current['poll_interval']=poll_interval(key)
             current['failures']=_failures[key]
             current['next_attempt']=max(_next_attempt[key],_server_until.get(key,0))
             result[key] = current
+            if key=='claude':
+                remember_account(current)
             atomic_json(CACHE,result)
             diagnostic(key,current)
             if on_result is not None:
@@ -392,6 +515,6 @@ def collect(previous=None, manual=False, on_result=None):
 
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--fetch' and sys.argv[2] in INTERVALS:
-        print(json.dumps(_fetch(sys.argv[2])))
+        print(json.dumps(fetch_claude() if sys.argv[2]=='claude' else _fetch(sys.argv[2])))
     else:
         print(json.dumps(collect(cached()), indent=2))

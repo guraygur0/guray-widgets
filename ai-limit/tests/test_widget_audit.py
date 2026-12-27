@@ -45,9 +45,22 @@ class UITests(unittest.TestCase):
   self.assertEqual(w.section_height(core),w.section_height(extra));w.close()
  def test_retry_status_is_explicit(self):
   self.assertIn('Rate limited · Retry in 2:05',m['Widget'].failure_text({'http_status':429,'retry_at':1125},now=1000))
- def test_old_data_is_explicit_even_during_slow_cadence(self):
+ def test_reading_is_current_for_one_interval_then_stale(self):
   w=m['Widget'](preview=True);w.busy=True;usage._poll_intervals['claude']=300
   w.data={'claude':{'ok':True,'updated':time.time()-180,'limits':[]}}
-  w.tick();self.assertTrue(w.data['claude'].get('stale',False));w.close()
+  w.tick();self.assertFalse(w.data['claude'].get('stale',False))
+  w.data={'claude':{'ok':True,'updated':time.time()-340,'limits':[]}}
+  w.tick();self.assertTrue(w.data['claude']['stale']);w.close()
+ def test_ago(self):
+  self.assertEqual([m['ago'](s) for s in (5,125,11760,190000)],['5s ago','2m ago','3h 16m ago','2d 4h ago'])
+ def test_old_app_sample_names_the_remedy(self):
+  self.assertIn('sign in',m['Widget'].failure_text({'ok':True,'stale':True,'source':'claude-app'}))
+ def test_sign_in_uses_a_separate_folder_and_clean_environment(self):
+  w=m['Widget'](preview=True)
+  with patch.object(usage.accounts,'HOME',self.p),patch.object(usage.accounts,'active_org',return_value='abcdefgh-1'),patch.dict(os.environ,CLAUDE_CODE_OAUTH_TOKEN='x'),patch('shutil.which',return_value='C:\\cli\\claude.cmd') as which,patch('subprocess.Popen') as run:
+   w.sign_in();which.return_value='.\\claude.cmd';w.sign_in()
+  run.assert_called_once()
+  env=run.call_args.kwargs['env']
+  self.assertEqual(env['CLAUDE_CONFIG_DIR'],str(self.p/'.claude-abcdefgh'));self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN',env);w.close()
 if __name__ == "__main__":
     unittest.main()
