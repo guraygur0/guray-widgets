@@ -90,6 +90,7 @@ class Widget(QWidget):
         self.manual_active=False
         self.requested_providers=[]
         self.offset=None
+        self.dragged=False
         self.bridge=Result()
         self.bridge.ready.connect(self.receive)
         self.bridge.partial.connect(self.receive_partial)
@@ -141,6 +142,11 @@ class Widget(QWidget):
     def resize_card(self):
         self.card_height=max(497,34+sum(self.section_height(self.data.get(k,{})) for k in ('codex','claude'))+50)
         self.setFixedSize(round(554*self.scale),round(self.card_height*self.scale))
+        if self.offset is None:
+            # A taller card may leave the screen; go back to the chosen spot when it shrinks.
+            if 'x' in self.options and 'y' in self.options:
+                self.move(self.options['x'],self.options['y'])
+            self.ensure_on_screen()
         self.update()
 
     def text(self,p,x,y,value,size=19,color=TEXT,bold=False,right=False):
@@ -286,20 +292,25 @@ class Widget(QWidget):
     def mousePressEvent(self,event):
         if event.button()==Qt.MouseButton.LeftButton and not self.options.get('position_locked',False):
             self.offset=event.globalPosition().toPoint()-self.pos()
+            self.dragged=False
 
     def mouseMoveEvent(self,event):
         if self.offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.move(event.globalPosition().toPoint()-self.offset)
+            self.dragged=True
 
     def mouseReleaseEvent(self,event):
+        if self.offset is not None and self.dragged:
+            # Only a drag chooses a position; a click must not keep a temporary shift.
+            self.options.update(x=self.x(),y=self.y())
+            self.save()
         self.offset=None
-        self.save()
 
     def mouseDoubleClickEvent(self,event):
         self.refresh(manual=True)
 
     def save(self):
-        self.options.update(x=self.x(),y=self.y(),scale=self.scale,topmost=bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.options.update(scale=self.scale,topmost=bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
         usage.atomic_json(SETTINGS,self.options)
 
     def set_size(self,scale):
@@ -358,6 +369,7 @@ class Widget(QWidget):
         menu.addSeparator()
         menu.addAction('Close',self.close)
         menu.exec(event.globalPos())
+        menu.deleteLater()
 
     def refresh(self,manual=False):
         if self.busy:
@@ -391,7 +403,10 @@ class Widget(QWidget):
             except Exception:
                 data={key: dict(value,ok=False,stale=True,error="Refresh failed") for key,value in previous.items()}
             self.bridge.ready.emit(data)
-        threading.Thread(target=worker,daemon=True).start()
+        try:
+            threading.Thread(target=worker,daemon=True).start()
+        except RuntimeError:
+            self.busy=False  # No thread available now; the next tick tries again.
 
     def drop_other_account(self,data):
         # A request started before an account switch must not repaint the old account.

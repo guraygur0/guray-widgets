@@ -51,6 +51,20 @@ class UITests(unittest.TestCase):
   w.tick();self.assertFalse(w.data['claude'].get('stale',False))
   w.data={'claude':{'ok':True,'updated':time.time()-340,'limits':[]}}
   w.tick();self.assertTrue(w.data['claude']['stale']);w.close()
+ def test_taller_card_stays_on_screen_and_returns(self):
+  w=m['Widget'](preview=True);area=QApplication.primaryScreen().availableGeometry()
+  rows=[{'label':'Session','used':1},{'label':'Weekly','used':1}]
+  w.data={k:{'ok':True,'limits':rows} for k in ('codex','claude')};w.resize_card()
+  low=area.bottom()-w.height()+1;w.options.update(x=area.left()+5,y=low);w.resize_card();self.assertEqual(w.y(),low)
+  w.data={k:{'ok':False,'limits':rows} for k in ('codex','claude')};w.resize_card()
+  self.assertLessEqual(w.y()+w.height(),area.bottom()+1);self.assertLess(w.y(),low)
+  w.offset=w.pos();w.dragged=False;w.mouseReleaseEvent(None);self.assertEqual(w.options['y'],low)
+  w.data={k:{'ok':True,'limits':rows} for k in ('codex','claude')};w.resize_card()
+  self.assertEqual(w.y(),low);w.close()
+ def test_failed_thread_does_not_block_refresh_forever(self):
+  w=m['Widget'](preview=True);usage._next_attempt.clear();usage._last_attempt.clear();usage._cooldown_until.clear();usage._server_until.clear()
+  with patch('threading.Thread.start',side_effect=RuntimeError): w.refresh()
+  self.assertFalse(w.busy);w.close()
  def test_ago(self):
   self.assertEqual([m['ago'](s) for s in (5,125,11760,190000)],['5s ago','2m ago','3h 16m ago','2d 4h ago'])
  def test_old_app_sample_names_the_remedy(self):

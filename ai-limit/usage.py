@@ -154,7 +154,7 @@ def from_app(org, now=None):
         return None
     saved=accounts.read(account_store()).get(org)
     resets={r['label']:r.get('reset') for r in (saved or {}).get('limits') or []}
-    rows=[limit(label,used,resets.get(label) if (resets.get(label) or 0)>now else None)
+    rows=[limit(label,used,resets.get(label) if (resets.get(label) or 0)>sample[0] else None)
           for label,used in (('Session',sample[1]),('Weekly',sample[2]))]
     return {'ok':True,'limits':rows,'updated':sample[0],'source':'claude-app',
             'stale':now-sample[0]>accounts.HISTORY_FRESH}
@@ -163,7 +163,7 @@ def from_app(org, now=None):
 def fetch_claude():
     org=accounts.active_org()
     path=accounts.credentials_for(org)
-    item=_fetch('claude',path) if path else {'ok':False,'error':'No data for this account yet','retry':60}
+    item=_fetch('claude',path,org) if path else {'ok':False,'error':'No data for this account yet','retry':60}
     if not item['ok'] and (path is None or item.get('http_status')==401):
         sample=from_app(org)
         saved=accounts.read(account_store()).get(org) or {}
@@ -181,6 +181,8 @@ def merge_live(data, now=None):
     org=accounts.active_org()
     if accounts.credential_org(CLAUDE_CREDS) not in (org,None):
         return data  # Terminal events belong to the CLI's account, not the active one.
+    if other_account(data.get('claude',{}),org):
+        data=dict(data,claude=switch_account(org))
     now=time.time() if now is None else now
     event=latest(now)
     if event:
@@ -229,6 +231,9 @@ def reconcile_clock(wall=None, monotonic=None):
         for key,value in tuple(state.items()):
             if value:
                 state[key]=value+delta
+    for key,value in tuple(_live_updated.items()):
+        if value>wall:
+            _live_updated.pop(key)
     return delta
 
 
@@ -326,7 +331,7 @@ def parse_codex(data):
     return result
 
 
-def _fetch(provider, path=None):
+def _fetch(provider, path=None, expected_org=None):
     path = path or (CLAUDE_CREDS if provider == 'claude' else CODEX_AUTH)
     try:
         auth = json.loads(path.read_text(encoding='utf-8'))
@@ -338,6 +343,8 @@ def _fetch(provider, path=None):
         oauth = auth.get('claudeAiOauth') or {}
         if not isinstance(oauth, dict):
             return {'ok':False,'error':'Sign in to Claude Code','retry':300}
+        if expected_org and oauth.get('organizationUuid') not in (None,expected_org):
+            return {'ok':False,'error':'Account changed','retry':60}
         expires = number(oauth.get('expiresAt'))
         if expires and expires <= time.time()*1000:
             # A refresh token means the login still exists; only the Claude CLI may renew it.
@@ -442,7 +449,7 @@ def cached():
         _server_until[provider]=item['server_until']
         _cooldown_until[provider]=item['cooldown_until']
         _next_attempt[provider]=max(item['next_attempt'],item['retry_at'],item['cooldown_until'],
-                                    item['server_until'],item['updated']+poll_interval(provider))
+                                    item['server_until'],schedule_success(provider,item,item['updated']))
         data[provider]=item
     org=accounts.active_org()
     if other_account(data.get('claude',{}),org):
@@ -460,6 +467,7 @@ def collect(previous=None, manual=False, on_result=None):
             if due(key, manual, now):
                 _last_attempt[key] = now
                 jobs[key] = pool.submit(fetch,key)
+        requested_org = accounts.active_org() if 'claude' in jobs else None
         completed_jobs = {job: key for key, job in jobs.items()}
         for job in concurrent.futures.as_completed(completed_jobs):
             key = completed_jobs[job]
@@ -469,6 +477,8 @@ def collect(previous=None, manual=False, on_result=None):
                 current = {'ok':False,'error':'Connection unavailable','retry':60}
             if not isinstance(current,dict) or not isinstance(current.get('ok'),bool):
                 current={'ok':False,'error':'Invalid provider response','retry':60}
+            if key=='claude':
+                current.setdefault('org',requested_org)  # A killed request cannot name its account.
             finished=time.time()
             current['duration']=round(max(0,finished-now),3)
             current['attempted'] = now

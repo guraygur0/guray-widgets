@@ -55,7 +55,14 @@ def credential_files():
 
 def credential_org(path):
     oauth=read(path).get('claudeAiOauth')
-    return oauth.get('organizationUuid') if isinstance(oauth,dict) else None
+    if not isinstance(oauth,dict):
+        return None
+    if oauth.get('organizationUuid'):
+        return oauth['organizationUuid']
+    # Older CLI logins keep the organisation only in the profile file.
+    folder=path.parent
+    profile=read((HOME if folder==HOME/'.claude' else folder)/'.claude.json').get('oauthAccount')
+    return profile.get('organizationUuid') if isinstance(profile,dict) else None
 
 
 def active_org():
@@ -66,7 +73,7 @@ def active_org():
 
 def credentials_for(org):
     """Login file of this account, longest-lived token first; None if it has no CLI login."""
-    paths=[p for p in credential_files() if stamp(p) and (org is None or credential_org(p) in (org,None))]
+    paths=[p for p in credential_files() if stamp(p) and (org is None or credential_org(p)==org)]
     return max(paths,key=lambda p:(read(p).get('claudeAiOauth') or {}).get('expiresAt') or 0) if paths else None
 
 

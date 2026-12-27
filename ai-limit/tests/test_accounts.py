@@ -94,6 +94,35 @@ class AccountTests(unittest.TestCase):
             self.assertFalse(usage.switch_account('A').get('limits'))
     def test_account_id_cannot_escape_home(self):
         self.assertEqual(accounts.login_folder('..\\..\\x/y').parent,self.home)
+    def test_login_without_account_id_is_not_assumed_to_match(self):
+        self.write(self.home/'.claude'/'.credentials.json',{'claudeAiOauth':{'accessToken':'t','expiresAt':9e15}})
+        self.assertIsNone(accounts.credentials_for('A'))
+        self.write(self.home/'.claude.json',{'oauthAccount':{'organizationUuid':'A'}})
+        self.assertIsNotNone(accounts.credentials_for('A'));self.assertIsNone(accounts.credentials_for('B'))
+    def test_login_replaced_between_choice_and_request(self):
+        path=accounts.credentials_for('A');self.login('B')
+        with patch('urllib.request.build_opener') as net: item=usage._fetch('claude',path,'A')
+        net.assert_not_called();self.assertEqual(item['error'],'Account changed')
+    def test_timeout_after_switch_does_not_keep_old_numbers(self):
+        self.switch('B');old={'claude':{'org':'A','ok':True,'limits':[{'label':'Session','used':9,'reset':None}]}}
+        with patch.object(usage,'fetch',return_value={'ok':False,'error':'Request timed out','retry':60}):
+            item=usage.collect(old)['claude']
+        self.assertEqual(item['org'],'B');self.assertNotIn('limits',item)
+    def test_ended_window_of_old_sample_stays_ended(self):
+        now=time.time();self.switch('B');self.samples((now-100,'B',{'fh':40,'sd':50}))
+        usage.remember_account({'org':'B','limits':[{'label':'Session','used':40,'reset':now-50}]})
+        item=usage.from_app('B');self.assertFalse(usage.row_known(item['limits'][0],item))
+    def test_live_event_replaces_other_accounts_item(self):
+        event={'ok':True,'limits':[],'updated':time.time(),'source':'claude-code'}
+        with patch('claude_live.latest',return_value=event):
+            self.assertEqual(usage.merge_live({'claude':{'org':'B','updated':1,'http_status':429}})['claude'].get('org'),'A')
+    def test_clock_moved_back_does_not_block_queries(self):
+        usage._clock_sample=None;usage.reconcile_clock(1000,1);usage._live_updated['claude']=999
+        usage.reconcile_clock(400,2);self.assertTrue(usage.due('claude',now=400));usage._clock_sample=None
+    def test_restart_keeps_query_right_after_reset(self):
+        now=time.time()
+        self.write(usage.CACHE,{'claude':{'ok':True,'org':'A','updated':now-5,'poll_interval':300,'limits':[{'label':'Session','used':9,'reset':now+20}]}})
+        usage.cached();self.assertLess(usage._next_attempt['claude'],now+25)
     def test_half_written_config_keeps_account(self):
         accounts.active_org();(self.app/'config.json').write_text('{"last')
         self.assertEqual(accounts.active_org(),'A')
